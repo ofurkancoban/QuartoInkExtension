@@ -12,7 +12,7 @@ served from a web server (`quarto preview`, a hosted site) or opened
 from a rendered export (self-contained HTML, a static file).
 
 - Requires: Quarto 1.4+, `format: revealjs`
-- Version 0.9.1, MIT licensed (bundles html2canvas and jsPDF, both MIT)
+- Version 0.9.2, MIT licensed (bundles html2canvas and jsPDF, both MIT)
 
 Especially handy for students taking notes on a tablet: annotate
 lecture slides directly with a stylus during class, keep a separate

@@ -1,6 +1,6 @@
 title: Ink
 author: ofurkancoban
-version: 0.9.1
+version: 0.9.2
 quarto-required: ">=1.4.0"
 contributes:
   revealjs-plugins:

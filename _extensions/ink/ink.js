@@ -1006,7 +1006,7 @@ window.InkAnnotate = (function () {
     var y = top - bh - 12;
     if (y < 8) y = top + ed.el.offsetHeight + 12;
     x = Math.max(8, Math.min(window.innerWidth - bw - 8, x));
-    y = Math.min(window.innerHeight - bh - 8, y);
+    y = Math.min(safeArea().bottom - bh - 8, y);
     ed.bar.style.left = x + "px";
     ed.bar.style.top = y + "px";
   }
@@ -1320,7 +1320,7 @@ window.InkAnnotate = (function () {
     var y = f.top + b.y * f.scale - bh - 12;
     if (y < 8) y = f.top + (b.y + b.h) * f.scale + 12;
     x = Math.max(8, Math.min(window.innerWidth - bw - 8, x));
-    y = Math.min(window.innerHeight - bh - 8, y);
+    y = Math.min(safeArea().bottom - bh - 8, y);
     selBar.style.left = x + "px";
     selBar.style.top = y + "px";
     positionSelHandles();
@@ -1656,7 +1656,8 @@ window.InkAnnotate = (function () {
     ".leaflet-control-container, " +
     ".mapboxgl-ctrl, .maplibregl-ctrl, .ol-control, " +
     "a[role='doc-biblioref'], a.footnote-ref, a.xref, " +
-    "[data-tippy-root], .tippy-box";
+    "[data-tippy-root], .tippy-box, " +
+    ".progress-indicator .indicator-section";
 
   var passThrough = false;
   var passBlocked = []; // foreign overlays muted while a zone is live
@@ -2245,10 +2246,10 @@ window.InkAnnotate = (function () {
     var r = moreBtn.getBoundingClientRect();
     var mw = menuEl.offsetWidth || 200;
     var mh = menuEl.offsetHeight || 180;
-    var W = window.innerWidth, H = window.innerHeight;
+    var W = window.innerWidth, sa = safeArea();
     var sx = r.left + r.width / 2 - mw / 2;
     var sy = r.top - mh - 12;
-    if (sy < 8) sy = Math.min(r.bottom + 12, H - mh - 8);
+    if (sy < sa.top + 8) sy = Math.min(r.bottom + 12, sa.bottom - mh - 8);
     sx = Math.max(8, Math.min(W - mw - 8, sx));
     menuEl.style.left = (sx - orbPos.x) + "px";
     menuEl.style.top = (sy - orbPos.y) + "px";
@@ -2430,17 +2431,97 @@ window.InkAnnotate = (function () {
     try {
       orbPos = JSON.parse(localStorage.getItem("quarto-ink-orb"));
     } catch (e) { orbPos = null; }
-    if (!orbPos || typeof orbPos.x !== "number") {
-      orbPos = { x: window.innerWidth - 64, y: window.innerHeight - 64 };
-    }
+    // nothing saved: the orb follows the default corner (orbPref null)
+    // until the user drags it somewhere
+    orbPref = (orbPos && typeof orbPos.x === "number") ?
+      { x: orbPos.x, y: orbPos.y } : null;
     clampOrb();
   }
 
+  /* Docked deck chrome (e.g. a progress-indicator bar along the top or
+   * bottom edge) takes a strip of the viewport. Ink's floating UI stays
+   * inside the remaining area so it never covers those bars. */
+  var DOCK_SEL = ".progress-indicator";
+
+  function safeArea() {
+    var W = window.innerWidth, H = window.innerHeight;
+    var top = 0, bottom = H;
+    document.querySelectorAll(DOCK_SEL).forEach(function (el) {
+      var cs = getComputedStyle(el);
+      if (cs.display === "none" || cs.visibility === "hidden" ||
+          parseFloat(cs.opacity) === 0) return;
+      var r = el.getBoundingClientRect();
+      // only full-width strips that are actually on screen
+      if (r.height <= 0 || r.width < W * 0.5) return;
+      if (r.bottom <= 0 || r.top >= H) return;
+      if (r.top + r.height / 2 > H / 2) bottom = Math.min(bottom, r.top);
+      else top = Math.max(top, r.bottom);
+    });
+    if (bottom - top < 160) return { top: 0, bottom: H }; // degenerate
+    return { top: top, bottom: bottom };
+  }
+
+  // the place the user put the orb (null: default corner); orbPos is
+  // that point fitted into the current safe area, so the orb returns
+  // once a bar goes away
+  var orbPref = null;
+
+  // bottom-right corner, kept clear of a slide number sitting there
+  function defaultOrbPos() {
+    var W = window.innerWidth, sa = safeArea();
+    var y = sa.bottom - 64;
+    var sn = document.querySelector(".reveal .slide-number");
+    if (sn && getComputedStyle(sn).display !== "none") {
+      var r = sn.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0 && r.right > W - 140 &&
+          r.top < sa.bottom && r.bottom > sa.bottom - 140) {
+        y = Math.min(y, r.top - 40);
+      }
+    }
+    return { x: W - 64, y: y };
+  }
+
   function clampOrb() {
-    orbPos.x = Math.max(36, Math.min(window.innerWidth - 36, orbPos.x));
-    orbPos.y = Math.max(36, Math.min(window.innerHeight - 36, orbPos.y));
+    var sa = safeArea();
+    var pref = orbPref || defaultOrbPos();
+    orbPos = {
+      x: Math.max(36, Math.min(window.innerWidth - 36, pref.x)),
+      y: Math.max(sa.top + 36, Math.min(sa.bottom - 36, pref.y))
+    };
     orbRoot.style.left = orbPos.x + "px";
     orbRoot.style.top = orbPos.y + "px";
+  }
+
+  // re-fit the orb, bloom and menu when docked chrome appears/leaves
+  var refitTimer = null;
+  function refitChrome() {
+    clearTimeout(refitTimer);
+    // docked bars slide in/out with a short transition
+    refitTimer = setTimeout(function () {
+      if (!orbRoot) return;
+      clampOrb();
+      if (bloomOpen) layoutBloom();
+      hideMenu(); // the More petal may have moved
+    }, 350);
+  }
+
+  function watchDockedChrome() {
+    var seen = [];
+    var mo = new MutationObserver(refitChrome);
+    function scan() {
+      document.querySelectorAll(DOCK_SEL).forEach(function (el) {
+        if (seen.indexOf(el) >= 0) return;
+        seen.push(el);
+        mo.observe(el, { attributes: true,
+          attributeFilter: ["class", "style", "data-position"] });
+      });
+    }
+    scan();
+    // widgets that build their bar after ink has booted
+    setTimeout(function () { scan(); refitChrome(); }, 1000);
+    deck.on("slidechanged", function () { scan(); refitChrome(); });
+    // bars are usually built when the deck reports ready
+    deck.on("ready", function () { scan(); clampOrb(); refitChrome(); });
   }
 
   /* ---------- bloom geometry ---------- */
@@ -2599,7 +2680,7 @@ window.InkAnnotate = (function () {
   function resolveCollisions(pos) {
     var M = 10; // viewport margin
     var orbR = 34; // keep petals off the orb itself
-    var W = window.innerWidth, H = window.innerHeight;
+    var W = window.innerWidth, sa = safeArea();
     for (var it = 0; it < 120; it++) {
       var moved = false;
       // pairwise separation
@@ -2635,7 +2716,8 @@ window.InkAnnotate = (function () {
         // keep on screen
         var sx = orbPos.x + p.x, sy = orbPos.y + p.y;
         var nx = Math.max(p.r + M, Math.min(W - p.r - M, sx));
-        var ny = Math.max(p.r + M, Math.min(H - p.r - M, sy));
+        var ny = Math.max(sa.top + p.r + M,
+          Math.min(sa.bottom - p.r - M, sy));
         if (nx !== sx || ny !== sy) {
           p.x = nx - orbPos.x;
           p.y = ny - orbPos.y;
@@ -2647,7 +2729,8 @@ window.InkAnnotate = (function () {
   }
 
   function layoutBloom() {
-    var W = window.innerWidth, H = window.innerHeight;
+    // H is the usable height between docked bars, offset by sa.top
+    var W = window.innerWidth, sa = safeArea(), H = sa.bottom - sa.top;
     var showShapes = tool === "shape";
     bloomEl.classList.toggle("ink-has-shapes", showShapes);
 
@@ -2667,7 +2750,7 @@ window.InkAnnotate = (function () {
     // rings always stay perfect circles.
     var vc = {
       x: Math.max(clr, Math.min(W - clr, orbPos.x)),
-      y: Math.max(clr, Math.min(H - clr, orbPos.y))
+      y: Math.max(sa.top + clr, Math.min(sa.bottom - clr, orbPos.y))
     };
     var vdx = vc.x - orbPos.x, vdy = vc.y - orbPos.y;
 
@@ -2676,7 +2759,8 @@ window.InkAnnotate = (function () {
     if (Math.hypot(vdx, vdy) > 2) {
       base = Math.atan2(vdy, vdx) * 180 / Math.PI;
     } else {
-      base = Math.atan2(H / 2 - orbPos.y, W / 2 - orbPos.x) * 180 / Math.PI;
+      base = Math.atan2(sa.top + H / 2 - orbPos.y, W / 2 - orbPos.x) *
+        180 / Math.PI;
     }
 
     var pos = [];
@@ -2922,8 +3006,7 @@ window.InkAnnotate = (function () {
         orbRoot.classList.add("ink-dragging");
       }
       if (drag.moved) {
-        orbPos.x = drag.ox + dx;
-        orbPos.y = drag.oy + dy;
+        orbPref = { x: drag.ox + dx, y: drag.oy + dy };
         clampOrb();
       }
     });
@@ -3715,6 +3798,66 @@ window.InkAnnotate = (function () {
     }, 250);
   }
 
+  /* ---------- overlay guard ---------- */
+
+  /* Some deck widgets (e.g. bottom/top progress-indicator bars) shrink
+   * the body to make room for themselves and then force every
+   * position:fixed element on the page to an inline
+   * "position: absolute !important". Ink's chrome (canvas, orb, board,
+   * lens, toasts...) would then live inside the shortened, overflow-
+   * hidden body and get clipped behind the bar. Ink's overlays are
+   * viewport-anchored by design, so any inline position override on
+   * them is undone as soon as it lands. */
+  var overlayGuard = null;
+
+  function isInkOverlay(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.id && el.id.indexOf("ink-") === 0) return true;
+    var cls = el.classList;
+    if (!cls) return false;
+    for (var i = 0; i < cls.length; i++) {
+      if (cls[i].indexOf("ink-") === 0) return true;
+    }
+    return false;
+  }
+
+  function unpinOverlay(el) {
+    if (el.style.getPropertyValue("position")) {
+      el.style.removeProperty("position");
+    }
+    // progress-indicator tracks converted elements with this attribute
+    // and later strips their inline top/z-index; keep it off ours
+    if (el.hasAttribute("data-pi-original-position")) {
+      el.removeAttribute("data-pi-original-position");
+    }
+  }
+
+  function guardOverlay(el) {
+    if (!isInkOverlay(el)) return;
+    unpinOverlay(el);
+    overlayGuard.observe(el, {
+      attributes: true,
+      attributeFilter: ["style", "data-pi-original-position"]
+    });
+  }
+
+  function startOverlayGuard() {
+    overlayGuard = new MutationObserver(function (muts) {
+      for (var i = 0; i < muts.length; i++) unpinOverlay(muts[i].target);
+    });
+    for (var c = document.body.firstElementChild; c;
+         c = c.nextElementSibling) {
+      guardOverlay(c);
+    }
+    // overlays created later (text editor, selection handles, dialogs)
+    new MutationObserver(function (muts) {
+      for (var mi = 0; mi < muts.length; mi++) {
+        var added = muts[mi].addedNodes;
+        for (var ni = 0; ni < added.length; ni++) guardOverlay(added[ni]);
+      }
+    }).observe(document.body, { childList: true });
+  }
+
   /* ---------- canvas & keys ---------- */
 
   function buildCanvas() {
@@ -3931,6 +4074,8 @@ window.InkAnnotate = (function () {
       }
       buildBoard();
       buildLens();
+      startOverlayGuard();
+      watchDockedChrome();
       refreshBoardBar();
       addMenuTool();
       if (deck.registerKeyboardShortcut) {
@@ -4057,7 +4202,7 @@ window.InkAnnotate = (function () {
       storageKey: function () { return docKey(); },
       redraw: redraw,
       moveOrb: function (x, y) {
-        orbPos = { x: x, y: y };
+        orbPref = { x: x, y: y };
         clampOrb();
         if (bloomOpen) layoutBloom();
       },
